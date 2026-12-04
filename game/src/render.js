@@ -1,38 +1,43 @@
-// Rendering: one canvas, one fixed 1280x480 logical field scaled to the
-// window. Every screen is drawn here — title, play, results — so a
-// screenshot is always exactly what a player sees. Tile letters stay big
-// and high-contrast: the judge reads the game from pictures shrunk to half
-// size, so nothing here is smaller than it needs to be.
+// WORDCLIMB — drawing.
+// render.js owns every pixel: the dusk sky, the mountain, the ladder of
+// word planks, the climber, the panels and the cards. It reads the state
+// in ladder.js and never changes it — except it records the button rects
+// input.js hit-tests, on the game object as game.buttons.
 
-import { BOARD, FIELD, FONT, GRID, MIN_WORD, PALETTE, PANEL, ROUND_SECONDS, VALUES } from './config.js';
+import {
+  LADDER_BOTTOM,
+  LADDER_TOP,
+  LADDER_W,
+  LADDER_X,
+  LEFT_PANEL_W,
+  LEFT_PANEL_X,
+  MOUNTAIN_SECONDS,
+  RIGHT_PANEL_W,
+  RIGHT_PANEL_X,
+  VIEW_H,
+  VIEW_W,
+} from './config.js';
+import { EXAMPLE_LADDER, MOUNTAINS } from './mountains.js';
+import { dictionarySize } from './dictionary.js';
+import { rankTitle } from './ladder.js';
+import { soundOn } from './audio.js';
 
-/** Screen rectangle of the tile at (col, row); row 0 is the bottom row. */
-export function tileRect(col, row) {
-  const screenRow = GRID.rows - 1 - row;
-  return {
-    x: BOARD.x + col * (BOARD.tile + BOARD.gap),
-    y: BOARD.y + screenRow * (BOARD.tile + BOARD.gap),
-    w: BOARD.tile,
-    h: BOARD.tile,
-  };
-}
+const INK = '#f5f0ff';
+const MUTED = '#b9b3d6';
+const ACCENT = '#ffd166';
+const GOOD = '#7ee2a0';
+const BAD = '#ff7a7a';
+const PANEL = 'rgba(14, 16, 44, 0.93)';
+const PANEL_LINE = 'rgba(255, 255, 255, 0.16)';
+/** A modal card: solid, so the busy ladder behind it cannot bleed through. */
+const CARD = '#12142f';
 
-/** The three buttons on the right panel: hint, shuffle, clear. */
-export const BUTTONS = {
-  hint: { x: PANEL.right.x, y: 352, w: 146, h: 44 },
-  shuffle: { x: PANEL.right.x + 159, y: 352, w: 146, h: 44 },
-  clear: { x: PANEL.right.x + 318, y: 352, w: 146, h: 44 },
-  again: { x: 540, y: 372, w: 200, h: 48 },
-};
-
-/** Which button, if any, sits under point (x, y). */
-export function hitButton(x, y, screen) {
-  const names = screen === 'over' ? ['again'] : ['hint', 'shuffle', 'clear'];
-  for (const name of names) {
-    const b = BUTTONS[name];
-    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return name;
-  }
-  return null;
+function text(ctx, str, x, y, size, color, weight = 700, align = 'left') {
+  ctx.font = `${weight} ${size}px Arial, Helvetica, sans-serif`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(str, x, y);
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -45,305 +50,443 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function text(ctx, str, x, y, size, color, weight = 600, align = 'left') {
-  ctx.font = `${weight} ${size}px ${FONT}`;
-  ctx.fillStyle = color;
-  ctx.textAlign = align;
-  ctx.textBaseline = 'middle';
-  ctx.fillText(str, x, y);
-}
-
-function formatTime(seconds) {
-  const s = Math.max(0, Math.ceil(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
-
-function drawBackground(ctx) {
-  const g = ctx.createLinearGradient(0, 0, 0, FIELD.height);
-  g.addColorStop(0, PALETTE.backdrop);
-  g.addColorStop(1, PALETTE.backdropEdge);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  // A faint field of dots, so the backdrop is never a flat slab.
-  ctx.fillStyle = 'rgba(255,255,255,0.05)';
-  for (let i = 0; i < 40; i += 1) {
-    const x = (i * 173 + 41) % FIELD.width;
-    const y = (i * 97 + 23) % FIELD.height;
-    ctx.beginPath();
-    ctx.arc(x, y, 1.6, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-function drawBoard(game, ctx) {
-  const board = game.board;
-  // Board slab.
-  ctx.fillStyle = PALETTE.board;
-  roundRect(ctx, BOARD.x - 10, BOARD.y - 10, BOARD.width + 20, BOARD.height + 20, 14);
+function panel(ctx, x, y, w, h) {
+  roundRect(ctx, x, y, w, h, 14);
+  ctx.fillStyle = PANEL;
   ctx.fill();
-  ctx.strokeStyle = game.tallestDanger() ? PALETTE.danger : PALETTE.boardEdge;
-  ctx.lineWidth = game.tallestDanger() ? 3 : 2;
-  ctx.stroke();
-
-  // Danger glow over any column one tile from full.
-  for (let col = 0; col < GRID.cols; col += 1) {
-    if (board.height(col) >= GRID.rows - 1) {
-      const r = tileRect(col, GRID.rows - 1);
-      ctx.fillStyle = 'rgba(255,90,78,0.22)';
-      roundRect(ctx, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 10);
-      ctx.fill();
-    }
-  }
-
-  // Hint highlight: a soft ring around each tile of the found word.
-  if (game.hintPath) {
-    ctx.strokeStyle = PALETTE.gold;
-    ctx.lineWidth = 3;
-    for (const { col, row } of game.hintPath) {
-      const r = tileRect(col, row);
-      roundRect(ctx, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 10);
-      ctx.stroke();
-    }
-  }
-
-  // Tiles.
-  for (let col = 0; col < GRID.cols; col += 1) {
-    for (let row = 0; row < GRID.rows; row += 1) {
-      const tile = board.at(col, row);
-      if (!tile) continue;
-      const r = tileRect(col, row);
-      const selected = board.selection.some((p) => p.col === col && p.row === row);
-      ctx.fillStyle = tile.star ? PALETTE.star : selected ? PALETTE.selected : PALETTE.tile;
-      roundRect(ctx, r.x, r.y, r.w, r.h, 9);
-      ctx.fill();
-      ctx.strokeStyle = tile.star ? PALETTE.starEdge : selected ? PALETTE.selectedEdge : PALETTE.tileEdge;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      const ink = tile.star || selected ? '#ffffff' : PALETTE.tileText;
-      text(ctx, tile.letter, r.x + r.w / 2, r.y + r.h / 2 + 1, tile.star ? 26 : 30, ink, 700, 'center');
-      if (!tile.star) {
-        text(ctx, String(VALUES[tile.letter]), r.x + r.w - 7, r.y + r.h - 9, 11, selected ? '#7a5b00' : PALETTE.tileValue, 700, 'right');
-      }
-    }
-  }
-
-  // The selection path, drawn over the tiles.
-  if (board.selection.length > 1) {
-    ctx.strokeStyle = 'rgba(255,176,32,0.9)';
-    ctx.lineWidth = 5;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    board.selection.forEach((p, i) => {
-      const r = tileRect(p.col, p.row);
-      const cx = r.x + r.w / 2;
-      const cy = r.y + r.h / 2;
-      if (i === 0) ctx.moveTo(cx, cy);
-      else ctx.lineTo(cx, cy);
-    });
-    ctx.stroke();
-  }
-
-  // Spelling-order badges, drawn last so the path line never covers them.
-  board.selection.forEach((p, i) => {
-    const r = tileRect(p.col, p.row);
-    ctx.fillStyle = 'rgba(35,38,74,0.9)';
-    ctx.beginPath();
-    ctx.arc(r.x + 11, r.y + 11, 9, 0, Math.PI * 2);
-    ctx.fill();
-    text(ctx, String(i + 1), r.x + 11, r.y + 12, 11, '#ffffff', 700, 'center');
-  });
-}
-
-function drawLeftPanel(game, ctx) {
-  const { x, width } = PANEL.left;
-  text(ctx, 'SPELLFALL', x, 34, 38, PALETTE.text, 800);
-  text(ctx, 'Letters rain. Spell fast.', x, 62, 14, PALETTE.muted, 500);
-
-  text(ctx, 'SCORE', x, 102, 13, PALETTE.muted, 700);
-  text(ctx, String(game.score), x, 134, 44, PALETTE.gold, 800);
-  text(ctx, `BEST  ${game.best}`, x, 164, 14, PALETTE.faint, 600);
-
-  // Clock: a bar that drains with the round, red under thirty seconds.
-  const low = game.timeLeft <= 30;
-  text(ctx, `TIME  ${formatTime(game.timeLeft)}`, x, 204, 15, low ? PALETTE.danger : PALETTE.text, 700);
-  ctx.fillStyle = PALETTE.panel;
-  roundRect(ctx, x, 216, width, 12, 6);
-  ctx.fill();
-  ctx.fillStyle = low ? PALETTE.danger : PALETTE.valid;
-  const frac = Math.max(0, game.timeLeft / ROUND_SECONDS);
-  if (frac > 0) {
-    roundRect(ctx, x, 216, Math.max(12, width * frac), 12, 6);
-    ctx.fill();
-  }
-
-  // Combo: how many words in a row inside the window, and the meter.
-  // The multiplier matches scoring exactly: 1 + 0.25 per chained word, x2 max.
-  text(ctx, 'COMBO', x, 258, 13, PALETTE.muted, 700);
-  const comboMult = Math.min(2, 1 + 0.25 * game.comboStreak);
-  const comboLabel = game.comboStreak > 1 ? `x${comboMult.toFixed(2)}  ·  ${game.comboStreak} in a row` : 'spell again within 8s';
-  text(ctx, comboLabel, x, 280, 15, game.comboStreak > 1 ? PALETTE.selected : PALETTE.text, 700);
-  ctx.fillStyle = PALETTE.panel;
-  roundRect(ctx, x, 292, width, 10, 5);
-  ctx.fill();
-  if (game.comboStreak > 0) {
-    ctx.fillStyle = PALETTE.selected;
-    roundRect(ctx, x, 292, Math.max(10, width * (game.comboTimeLeft / 8)), 10, 5);
-    ctx.fill();
-  }
-
-  text(ctx, `WORDS  ${game.wordsFound.length}`, x, 330, 15, PALETTE.text, 700);
-  const rain = game.elapsed < 60 ? 'steady' : game.elapsed < 120 ? 'rising' : 'storm';
-  text(ctx, `RAIN  ${rain}`, x, 356, 15, PALETTE.text, 700);
-  text(ctx, game.tallestDanger() ? 'A column is about to fill!' : 'Clear words to hold the rain back.', x, 392, 13, game.tallestDanger() ? PALETTE.danger : PALETTE.faint, 600);
-  text(ctx, 'H hint · S shuffle · M sound', x, 452, 12, PALETTE.faint, 500);
-}
-
-function drawButton(ctx, rect, label, sub, enabled, accent) {
-  ctx.fillStyle = enabled ? (accent ? PALETTE.selected : '#262a52') : '#20233f';
-  roundRect(ctx, rect.x, rect.y, rect.w, rect.h, 9);
-  ctx.fill();
-  ctx.strokeStyle = enabled ? (accent ? PALETTE.selectedEdge : PALETTE.boardEdge) : '#2a2e55';
+  ctx.strokeStyle = PANEL_LINE;
   ctx.lineWidth = 1.5;
   ctx.stroke();
-  text(ctx, label, rect.x + rect.w / 2, rect.y + rect.h / 2 - (sub ? 7 : 0), 15, enabled ? PALETTE.text : PALETTE.faint, 700, 'center');
-  if (sub) text(ctx, sub, rect.x + rect.w / 2, rect.y + rect.h / 2 + 12, 11, PALETTE.muted, 600, 'center');
 }
 
-function drawRightPanel(game, ctx) {
-  const { x, width } = PANEL.right;
-  text(ctx, 'YOUR WORD', x, 30, 13, PALETTE.muted, 700);
-  const preview = game.wordPreview();
-  // Word box: amber while spelling, green when it is a word, red when not.
-  const boxColor = preview.pattern.length === 0 ? PALETTE.panel
-    : preview.valid ? 'rgba(47,191,113,0.16)'
-    : preview.pattern.length >= MIN_WORD ? 'rgba(229,83,75,0.16)' : PALETTE.panel;
-  const edgeColor = preview.pattern.length === 0 ? PALETTE.boardEdge
-    : preview.valid ? PALETTE.valid
-    : preview.pattern.length >= MIN_WORD ? PALETTE.invalid : PALETTE.boardEdge;
-  ctx.fillStyle = boxColor;
-  roundRect(ctx, x, 42, width, 66, 10);
+function card(ctx, x, y, w, h) {
+  roundRect(ctx, x, y, w, h, 14);
+  ctx.fillStyle = CARD;
   ctx.fill();
-  ctx.strokeStyle = edgeColor;
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = PANEL_LINE;
+  ctx.lineWidth = 1.5;
   ctx.stroke();
-  text(ctx, preview.pattern || 'drag across touching letters', x + 16, 76, preview.pattern ? 34 : 17, preview.pattern ? PALETTE.text : PALETTE.faint, 700);
-  const verdict = preview.pattern.length === 0 ? '3 or more letters, neighbours only'
-    : preview.valid ? `${preview.resolved.toUpperCase()}  ·  ${preview.points} pts${preview.multiplier > 1 ? `  ·  combo x${preview.multiplier.toFixed(2)}` : ''} — release to spell!`
-    : preview.pattern.length >= MIN_WORD ? 'not a word — keep going or clear it'
-    : `${MIN_WORD - preview.pattern.length} more letter${MIN_WORD - preview.pattern.length === 1 ? '' : 's'} to spell`;
-  text(ctx, verdict, x, 126, 14, preview.valid ? PALETTE.valid : preview.pattern.length >= MIN_WORD ? PALETTE.invalid : PALETTE.muted, 600);
+}
 
-  // Words found so far.
-  text(ctx, 'WORDS FOUND', x, 160, 13, PALETTE.muted, 700);
-  const recent = game.wordsFound.slice(-7).reverse();
-  if (recent.length === 0) {
-    text(ctx, 'Nothing yet — your first word opens the scoring.', x, 186, 14, PALETTE.faint, 500);
+function button(ctx, x, y, w, h, label, sub, enabled = true) {
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.fillStyle = enabled ? 'rgba(255, 209, 102, 0.16)' : 'rgba(255, 255, 255, 0.06)';
+  ctx.fill();
+  ctx.strokeStyle = enabled ? 'rgba(255, 209, 102, 0.55)' : 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  text(ctx, label, x + w / 2, y + (sub ? 22 : 29), 17, enabled ? INK : MUTED, 800, 'center');
+  if (sub) text(ctx, sub, x + w / 2, y + 38, 12, MUTED, 600, 'center');
+  return { x, y, w, h };
+}
+
+function stars(ctx, x, y, n, size = 22) {
+  for (let i = 0; i < 3; i++) {
+    text(ctx, '★', x + i * (size + 4), y, size, i < n ? ACCENT : 'rgba(255,255,255,0.18)', 700, 'left');
+  }
+}
+
+/** The dusk sky, stars, moon and the mountain silhouette. */
+function drawBackdrop(ctx, game) {
+  const sky = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+  sky.addColorStop(0, '#171233');
+  sky.addColorStop(0.55, '#4a2a6d');
+  sky.addColorStop(0.8, '#c65f3c');
+  sky.addColorStop(1, '#e8823f');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  // Stars, only where the sky is visible: the gap between the panels.
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  const starSpots = [[500, 44], [590, 70], [660, 38], [740, 78], [830, 44], [470, 80], [800, 96]];
+  for (const [sx, sy] of starSpots) {
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Moon, in the same visible gap, clear of the peak and the flag.
+  ctx.fillStyle = '#ffeec2';
+  ctx.beginPath();
+  ctx.arc(772, 52, 24, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 238, 194, 0.25)';
+  ctx.beginPath();
+  ctx.arc(772, 52, 36, 0, Math.PI * 2);
+  ctx.fill();
+  // The mountain: one big triangle with a snow cap, behind the ladder.
+  const cx = LADDER_X + LADDER_W / 2;
+  ctx.fillStyle = '#2c2140';
+  ctx.beginPath();
+  ctx.moveTo(cx - 330, VIEW_H);
+  ctx.lineTo(cx, 84);
+  ctx.lineTo(cx + 330, VIEW_H);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#f5f0ff';
+  ctx.beginPath();
+  ctx.moveTo(cx - 92, 258);
+  ctx.lineTo(cx, 84);
+  ctx.lineTo(cx + 92, 258);
+  ctx.lineTo(cx + 46, 236);
+  ctx.lineTo(cx, 258);
+  ctx.lineTo(cx - 46, 236);
+  ctx.closePath();
+  ctx.fill();
+  // A winding path down the slope.
+  ctx.strokeStyle = 'rgba(245, 240, 255, 0.35)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([10, 8]);
+  ctx.beginPath();
+  ctx.moveTo(cx + 150, 620);
+  ctx.quadraticCurveTo(cx - 40, 520, cx + 90, 430);
+  ctx.quadraticCurveTo(cx + 190, 350, cx + 40, 260);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+/** The little climber standing on a rung, with a backpack and an ice axe. */
+function drawClimber(ctx, x, y) {
+  // y is the top of the plank the climber stands on.
+  const s = 1.25;
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#ff5d5d';
+  // Legs.
+  ctx.beginPath();
+  ctx.moveTo(x, y - 26 * s);
+  ctx.lineTo(x - 9 * s, y);
+  ctx.moveTo(x, y - 26 * s);
+  ctx.lineTo(x + 9 * s, y);
+  ctx.stroke();
+  // Body.
+  ctx.beginPath();
+  ctx.moveTo(x, y - 52 * s);
+  ctx.lineTo(x, y - 26 * s);
+  ctx.stroke();
+  // Backpack.
+  ctx.fillStyle = '#2f6fb2';
+  roundRect(ctx, x - 13 * s, y - 50 * s, 9 * s, 20 * s, 3 * s);
+  ctx.fill();
+  // Arms: one holds the axe up.
+  ctx.strokeStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.moveTo(x, y - 46 * s);
+  ctx.lineTo(x + 14 * s, y - 60 * s);
+  ctx.stroke();
+  ctx.strokeStyle = '#f5f0ff';
+  ctx.beginPath();
+  ctx.moveTo(x + 14 * s, y - 60 * s);
+  ctx.lineTo(x + 22 * s, y - 52 * s);
+  ctx.stroke();
+  // Head.
+  ctx.fillStyle = '#ffcf9e';
+  ctx.beginPath();
+  ctx.arc(x, y - 62 * s, 9 * s, 0, Math.PI * 2);
+  ctx.fill();
+  // Helmet.
+  ctx.fillStyle = '#ff5d5d';
+  ctx.beginPath();
+  ctx.arc(x, y - 64 * s, 9 * s, Math.PI, 0);
+  ctx.fill();
+}
+
+/** The flag on the summit plank, waving with the clock. */
+function drawFlag(ctx, x, y, t) {
+  ctx.strokeStyle = '#f5f0ff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x, y - 34);
+  ctx.stroke();
+  const wave = Math.sin(t * 3) * 4;
+  ctx.fillStyle = ACCENT;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 34);
+  ctx.lineTo(x + 26, y - 28 + wave);
+  ctx.lineTo(x, y - 20);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function plank(ctx, x, y, w, h, fill, line, lineWidth = 2) {
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = line;
+  ctx.lineWidth = lineWidth;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  roundRect(ctx, x + 6, y + 4, w - 12, 5, 3);
+  ctx.fill();
+}
+
+/**
+ * The ladder: the goal plank pinned at the top, the start plank at the
+ * bottom, locked rungs climbing from the bottom, the editable rung above
+ * them, and dashed outlines for the rungs still ahead.
+ */
+function drawLadder(ctx, game) {
+  const goalReached = game.rungs.length > 0 && game.rungs[game.rungs.length - 1].word === game.mountain.goal;
+  const totalSlots = Math.max(game.mountain.par + 1, game.rungs.length + (goalReached ? 0 : 1));
+  const goalSlot = totalSlots - 1;
+  const slotH = (LADDER_BOTTOM - LADDER_TOP) / (totalSlots - 1);
+  const plankH = Math.min(56, slotH * 0.72);
+  const slotY = (i) => LADDER_BOTTOM - i * slotH - plankH / 2;
+  const cx = LADDER_X + LADDER_W / 2;
+  const len = game.mountain.start.length;
+  const typingGoal = !goalReached && game.screen === 'play' && game.rungs.length === goalSlot;
+
+  /** The letter boxes of the rung being typed, centred on `y`. */
+  const letterBoxes = (y) => {
+    const boxW = 34;
+    const gap = 10;
+    const totalW = len * boxW + (len - 1) * gap;
+    let bx = cx - totalW / 2;
+    const blink = Math.floor(game.elapsed * 2) % 2 === 0;
+    for (let i = 0; i < len; i++) {
+      roundRect(ctx, bx, y + 8, boxW, plankH - 16, 6);
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      const ch = game.typed[i] ?? '';
+      if (ch) text(ctx, ch, bx + boxW / 2, y + plankH / 2 + 11, 26, INK, 900, 'center');
+      else if (i === game.typed.length && blink) {
+        ctx.fillStyle = ACCENT;
+        ctx.fillRect(bx + boxW / 2 - 1.5, y + 14, 3, plankH - 28);
+      }
+      bx += boxW + gap;
+    }
+  };
+
+  // The goal plank, always at the top slot. When the player is typing the
+  // goal word itself, the letter boxes live on the goal plank instead of
+  // on a second plank that would cover the goal word.
+  const goalY = slotY(goalSlot);
+  if (typingGoal) {
+    plank(ctx, LADDER_X, goalY, LADDER_W, plankH, '#33270f', ACCENT, 3);
+    text(ctx, `GOAL: ${game.mountain.goal}`, cx, goalY - 10, 15, ACCENT, 800, 'center');
+    letterBoxes(goalY);
   } else {
-    recent.forEach((entry, i) => {
-      const y = 186 + i * 24;
-      text(ctx, entry.word.toUpperCase(), x, y, 15, PALETTE.text, 600);
-      text(ctx, `+${entry.points}`, x + width, y, 15, PALETTE.gold, 700, 'right');
-    });
+    plank(ctx, LADDER_X, goalY, LADDER_W, plankH, '#f5c542', '#ffe9a8', 3);
+    text(ctx, game.mountain.goal, cx, goalY + plankH / 2 + 13, 30, '#3a2a00', 900, 'center');
+  }
+  drawFlag(ctx, LADDER_X + LADDER_W - 8, goalY + 6, game.elapsed);
+
+  // Dashed outlines for the rungs still ahead.
+  const firstEmpty = game.rungs.length + (goalReached ? 0 : 1);
+  for (let i = firstEmpty; i < goalSlot; i++) {
+    const y = slotY(i);
+    roundRect(ctx, LADDER_X, y, LADDER_W, plankH, 10);
+    ctx.strokeStyle = 'rgba(245, 240, 255, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 6]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    text(ctx, '?', cx, y + plankH / 2 + 10, 22, 'rgba(245,240,255,0.4)', 800, 'center');
   }
 
-  drawButton(ctx, BUTTONS.hint, 'HINT', `${game.hintsLeft} left`, game.hintsLeft > 0, false);
-  drawButton(ctx, BUTTONS.shuffle, 'SHUFFLE', `${game.shufflesLeft} left`, game.shufflesLeft > 0, false);
-  drawButton(ctx, BUTTONS.clear, 'CLEAR', 'Esc', game.board.selection.length > 0, false);
+  // Locked rungs, climbing from the bottom (slot 0 is the start word).
+  game.rungs.forEach((rung, i) => {
+    const y = slotY(i);
+    const isStart = i === 0;
+    const isGoal = rung.word === game.mountain.goal;
+    const fill = isGoal ? '#f5c542' : isStart ? '#9c6b43' : '#3fae6a';
+    const line = isGoal ? '#ffe9a8' : isStart ? '#c08d5e' : '#9be8b8';
+    if (!isGoal) plank(ctx, LADDER_X, y, LADDER_W, plankH, fill, line, 2);
+    text(ctx, rung.word, cx, y + plankH / 2 + 12, 28, isGoal ? '#3a2a00' : '#ffffff', 900, 'center');
+    if (!isStart && !isGoal) text(ctx, '✓', LADDER_X + 26, y + plankH / 2 + 10, 20, '#eafff1', 800, 'left');
+    if (isStart) text(ctx, 'BASE', LADDER_X + LADDER_W - 58, y + plankH / 2 + 9, 13, '#ffe1b8', 800, 'left');
+  });
 
-  text(ctx, 'How to play: drag across touching letters (even diagonally) to', x, 424, 13, PALETTE.faint, 500);
-  text(ctx, 'spell a word. 5+ letters also clear the tiles around them. ★ is wild.', x, 444, 13, PALETTE.faint, 500);
-  text(ctx, 'If a column fills to the top, the round ends.', x, 464, 13, PALETTE.faint, 500);
-}
+  // The editable rung above the highest locked one — unless it is the goal
+  // slot, where the boxes already sit on the goal plank above.
+  if (!goalReached && game.screen === 'play' && !typingGoal) {
+    const y = slotY(game.rungs.length);
+    plank(ctx, LADDER_X, y, LADDER_W, plankH, '#33270f', ACCENT, 3);
+    letterBoxes(y);
+  }
 
-function drawPopups(game, ctx) {
-  for (const popup of game.popups) {
-    const age = popup.age / popup.life;
-    if (age >= 1) continue;
-    ctx.globalAlpha = 1 - age;
-    text(ctx, popup.text, popup.x, popup.y - age * 34, 22, popup.color, 800, 'center');
+  // The climber stands on the highest locked rung.
+  const topLocked = Math.min(game.rungs.length - 1, totalSlots - 1);
+  const climberY = slotY(topLocked);
+  drawClimber(ctx, LADDER_X - 34, climberY + plankH - 4);
+
+  // Floating score popups.
+  for (const p of game.popups) {
+    const alpha = Math.max(0, 1 - p.age / 1.4);
+    const py = slotY(game.rungs.length - 1) - 24 - p.age * 46;
+    ctx.globalAlpha = alpha;
+    text(ctx, p.text, cx, py, 24, p.kind === 'good' ? GOOD : INK, 900, 'center');
     ctx.globalAlpha = 1;
   }
 }
 
-function drawToast(game, ctx) {
-  if (!game.toast) return;
-  // Centred on the board, so it never covers either side panel.
-  const w = 400;
-  const x = BOARD.x + BOARD.width / 2 - w / 2;
-  ctx.fillStyle = 'rgba(20,22,46,0.94)';
-  roundRect(ctx, x, 8, w, 34, 17);
+function drawLeftPanel(ctx, game) {
+  const x = LEFT_PANEL_X;
+  const w = LEFT_PANEL_W;
+  panel(ctx, x, 24, w, 672);
+  text(ctx, 'WORDCLIMB', x + 24, 66, 34, INK, 900);
+  text(ctx, 'Climb one letter at a time.', x + 24, 92, 15, MUTED, 600);
+  text(ctx, `MOUNTAIN ${game.mountainIndex + 1} OF ${MOUNTAINS.length} — ${game.mountain.name.toUpperCase()}`, x + 24, 132, 15, ACCENT, 800);
+  text(ctx, `${game.mountain.start}  →  ${game.mountain.goal}`, x + 24, 164, 26, INK, 900);
+  text(ctx, `Par ${game.mountain.par} rungs · ${game.mountain.start.length}-letter words`, x + 24, 190, 14, MUTED, 600);
+
+  // Timer. The epsilon keeps floating-point noise (47.0000001) from
+  // showing as 48 seconds.
+  text(ctx, `TIME  ${Math.max(0, Math.ceil(game.timeLeft - 0.0001))}s`, x + 24, 232, 15, MUTED, 800);
+  const frac = Math.max(0, game.timeLeft / MOUNTAIN_SECONDS);
+  roundRect(ctx, x + 24, 242, w - 48, 14, 7);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
   ctx.fill();
-  ctx.strokeStyle = PALETTE.boardEdge;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  text(ctx, game.toast.text, BOARD.x + BOARD.width / 2, 26, 13, PALETTE.text, 600, 'center');
+  roundRect(ctx, x + 24, 242, (w - 48) * frac, 14, 7);
+  ctx.fillStyle = frac > 0.5 ? GOOD : frac > 0.2 ? ACCENT : BAD;
+  ctx.fill();
+
+  text(ctx, 'SCORE', x + 24, 300, 15, MUTED, 800);
+  text(ctx, String(game.score), x + 24, 352, 54, ACCENT, 900);
+  text(ctx, `BEST  ${game.best}`, x + 24, 382, 15, MUTED, 700);
+
+  text(ctx, 'STARS SO FAR', x + 24, 424, 15, MUTED, 800);
+  const totalStars = game.stars.reduce((a, b) => a + b, 0);
+  stars(ctx, x + 24, 452, Math.min(3, totalStars), 26);
+  text(ctx, `${totalStars} of ${MOUNTAINS.length * 3}`, x + 130, 452, 16, INK, 700);
+
+  text(ctx, 'CHAIN', x + 24, 496, 15, MUTED, 800);
+  text(ctx, game.chain >= 2 ? `x${game.chain} — quick rungs pay +5` : 'Lock rungs fast to build a chain.', x + 24, 522, 15, game.chain >= 2 ? GOOD : MUTED, 700);
+
+  // Buttons.
+  const by = 556;
+  game.buttons = {
+    hint: button(ctx, x + 24, by, 118, 52, 'HINT', `${game.hintsLeft} left · -5`, game.hintsLeft > 0),
+    skip: button(ctx, x + 154, by, 118, 52, 'SKIP', '-10 pts', true),
+    sound: button(ctx, x + 284, by, 92, 52, 'SOUND', soundOn() ? 'on' : 'off', true),
+  };
+  text(ctx, 'Type letters · Enter locks a rung · SPACE hint · DEL skip', x + 24, 648, 13, MUTED, 600);
+  text(ctx, 'Change exactly ONE letter each rung. Every rung must be a word.', x + 24, 672, 13, MUTED, 600);
 }
 
-function drawTitle(game, ctx) {
-  ctx.fillStyle = 'rgba(12,14,32,0.86)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  const cx = FIELD.width / 2;
-  ctx.fillStyle = PALETTE.panel;
-  roundRect(ctx, cx - 380, 56, 760, 368, 18);
-  ctx.fill();
-  ctx.strokeStyle = PALETTE.boardEdge;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  text(ctx, 'SPELLFALL', cx, 116, 64, PALETTE.gold, 800, 'center');
-  text(ctx, 'Letters rain in. Spell words before the tower fills.', cx, 156, 18, PALETTE.text, 600, 'center');
-  const rules = [
-    '1 ·  Drag across touching letters — even diagonally — to spell a word of 3+ letters.',
-    '2 ·  Spelled words vanish and the letters above fall. 5+ letters also blast the tiles around them.',
-    '3 ·  New letters rain in every couple of seconds. If any column fills to the top, the round ends.',
-  ];
-  rules.forEach((rule, i) => text(ctx, rule, cx, 204 + i * 30, 16, PALETTE.muted, 500, 'center'));
-  text(ctx, '★ is wild — it counts as any letter.  Chain words within 8 seconds for a combo bonus.', cx, 306, 15, PALETTE.selected, 600, 'center');
-  text(ctx, 'Mouse: drag to spell · H: hint · S: shuffle · Esc: clear · M: sound', cx, 336, 14, PALETTE.faint, 500, 'center');
-  text(ctx, 'CLICK OR PRESS ENTER TO START  ·  3-MINUTE ROUND', cx, 388, 17, PALETTE.text, 800, 'center');
-}
-
-function drawOver(game, ctx) {
-  ctx.fillStyle = 'rgba(12,14,32,0.86)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  const cx = FIELD.width / 2;
-  ctx.fillStyle = PALETTE.panel;
-  roundRect(ctx, cx - 380, 46, 760, 388, 18);
-  ctx.fill();
-  ctx.strokeStyle = PALETTE.boardEdge;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  const heading = game.overReason === 'filled' ? 'THE TOWER FILLED!' : "TIME'S UP!";
-  text(ctx, heading, cx, 96, 44, PALETTE.gold, 800, 'center');
-  text(ctx, `You are a ${game.rankTitle}`, cx, 132, 17, PALETTE.text, 600, 'center');
-  text(ctx, String(game.score), cx, 188, 64, PALETTE.gold, 800, 'center');
-  text(ctx, game.score > game.best && game.score > 0 ? 'NEW BEST!' : `BEST  ${Math.max(game.best, game.score)}`, cx, 226, 14, PALETTE.valid, 700, 'center');
-  const stats = [
-    `WORDS  ${game.wordsFound.length}`,
-    `LONGEST  ${game.longestWord ? game.longestWord.toUpperCase() : '—'}`,
-    `BEST WORD  ${game.bestWord ? `${game.bestWord.word.toUpperCase()} (+${game.bestWord.points})` : '—'}`,
-  ];
-  stats.forEach((line, i) => text(ctx, line, cx, 262 + i * 26, 16, PALETTE.muted, 600, 'center'));
-  const top = [...game.wordsFound].sort((a, b) => b.points - a.points).slice(0, 3);
-  if (top.length > 0) {
-    text(ctx, top.map((e) => `${e.word.toUpperCase()} +${e.points}`).join('   ·   '), cx, 348, 14, PALETTE.faint, 500, 'center');
+function drawRightPanel(ctx, game) {
+  const x = RIGHT_PANEL_X;
+  const w = RIGHT_PANEL_W;
+  panel(ctx, x, 24, w, 672);
+  text(ctx, 'YOUR RUNG', x + 24, 66, 15, MUTED, 800);
+  const len = game.mountain.start.length;
+  const boxW = 52;
+  const gap = 10;
+  const totalW = len * boxW + (len - 1) * gap;
+  let bx = x + (w - totalW) / 2;
+  for (let i = 0; i < len; i++) {
+    roundRect(ctx, bx, 84, boxW, 64, 10);
+    ctx.fillStyle = game.typed[i] ? 'rgba(255, 209, 102, 0.2)' : 'rgba(255,255,255,0.07)';
+    ctx.fill();
+    ctx.strokeStyle = game.typed[i] ? ACCENT : 'rgba(255,255,255,0.3)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    if (game.typed[i]) text(ctx, game.typed[i], bx + boxW / 2, 128, 36, INK, 900, 'center');
+    bx += boxW + gap;
   }
-  drawButton(ctx, BUTTONS.again, 'PLAY AGAIN', 'Enter', true, true);
+  text(ctx, `must differ from ${game.baseWord} by ONE letter`, x + 24, 180, 14, MUTED, 600);
+  const fb = game.feedback;
+  if (fb.text && game.elapsed < fb.until) {
+    text(ctx, fb.text, x + 24, 212, 16, fb.kind === 'good' ? GOOD : fb.kind === 'bad' ? BAD : INK, 700);
+  }
+  text(ctx, 'PATH SO FAR', x + 24, 258, 15, MUTED, 800);
+  const rows = [...game.rungs].reverse();
+  rows.slice(0, 9).forEach((rung, i) => {
+    const y = 288 + i * 30;
+    const label = i === 0 && rung.word === game.mountain.goal ? 'SUMMIT' : i === rows.length - 1 ? 'BASE' : `RUNG ${game.rungs.length - i}`;
+    text(ctx, rung.word, x + 24, y, 20, i === 0 ? ACCENT : INK, 800);
+    text(ctx, label, x + 220, y, 14, MUTED, 700);
+  });
+  text(ctx, 'HOW TO CLIMB', x + 24, 580, 15, MUTED, 800);
+  text(ctx, '1 · Type a word one letter away from the last rung.', x + 24, 606, 14, INK, 600);
+  text(ctx, '2 · Press Enter: a real word locks in and you climb.', x + 24, 630, 14, INK, 600);
+  text(ctx, '3 · Reach the goal word before the clock runs out.', x + 24, 654, 14, INK, 600);
+  text(ctx, '4 · Space gives a hint (−5). Del skips the mountain (−10).', x + 24, 678, 14, INK, 600);
 }
 
-/** Draw the whole game for the current screen. */
-export function draw(game, ctx) {
-  ctx.save();
-  if (game.shake > 0) {
-    ctx.translate((Math.random() - 0.5) * game.shake * 14, (Math.random() - 0.5) * game.shake * 14);
+function drawTitle(ctx, game) {
+  card(ctx, 300, 96, 680, 528);
+  text(ctx, 'WORDCLIMB', 640, 176, 72, ACCENT, 900, 'center');
+  text(ctx, 'Climb a mountain one letter at a time.', 640, 214, 22, INK, 700, 'center');
+  text(ctx, '1 · Each rung is a word — change exactly ONE letter from the rung below.', 640, 268, 17, INK, 600, 'center');
+  text(ctx, '2 · Every rung must be a real word. Reach the goal word at the summit.', 640, 296, 17, INK, 600, 'center');
+  text(ctx, '3 · Five mountains, 90 seconds each. At par: 3 stars. Hints cost 5 points.', 640, 324, 17, INK, 600, 'center');  // The example ladder, drawn as mini planks with arrows.
+  const y = 380;
+  const plankW = 92;
+  const gap = 34;
+  const totalW = EXAMPLE_LADDER.length * plankW + (EXAMPLE_LADDER.length - 1) * gap;
+  let px = 640 - totalW / 2;
+  EXAMPLE_LADDER.forEach((word, i) => {
+    roundRect(ctx, px, y, plankW, 52, 10);
+    ctx.fillStyle = i === 0 ? '#9c6b43' : i === EXAMPLE_LADDER.length - 1 ? '#f5c542' : '#3fae6a';
+    ctx.fill();
+    text(ctx, word, px + plankW / 2, y + 36, 26, i === EXAMPLE_LADDER.length - 1 ? '#3a2a00' : '#ffffff', 900, 'center');
+    if (i < EXAMPLE_LADDER.length - 1) text(ctx, '→', px + plankW + 6, y + 36, 22, ACCENT, 800, 'left');
+    px += plankW + gap;
+  });
+  text(ctx, 'CAT to DOG — one letter at a time', 640, y + 88, 15, MUTED, 600, 'center');
+  text(ctx, 'CLICK OR PRESS ENTER TO START  ·  5 MOUNTAINS', 640, 540, 19, INK, 800, 'center');
+  text(ctx, `Keyboard: type to spell · Enter locks · Space hint · Del skip — ${dictionarySize().toLocaleString()} words`, 640, 574, 14, MUTED, 600, 'center');
+  game.buttons = { start: { x: 300, y: 96, w: 680, h: 528 } };
+}
+
+function drawSummit(ctx, game) {
+  const s = game.summit;
+  card(ctx, 390, 170, 500, 380);
+  const title = s.failed ? (s.skipped ? 'MOUNTAIN SKIPPED' : "OUT OF TIME!") : 'SUMMIT!';
+  text(ctx, title, 640, 240, 48, s.failed ? BAD : ACCENT, 900, 'center');
+  text(ctx, `${game.mountain.name} — ${game.mountain.start} to ${game.mountain.goal}`, 640, 278, 17, INK, 700, 'center');
+  stars(ctx, 640 - 40, 330, s.stars, 34);
+  if (!s.failed) {
+    text(ctx, `${s.used} rungs · par ${s.par} · +${s.bonus} par bonus`, 640, 380, 17, INK, 700, 'center');
+    text(ctx, `+${s.timeBonus} time bonus`, 640, 408, 17, INK, 700, 'center');
+  } else {
+    text(ctx, `${s.used} rungs climbed · par ${s.par}`, 640, 380, 17, INK, 700, 'center');
   }
-  drawBackground(ctx);
-  drawLeftPanel(game, ctx);
-  drawBoard(game, ctx);
-  drawRightPanel(game, ctx);
-  drawPopups(game, ctx);
-  drawToast(game, ctx);
-  if (game.screen === 'title') drawTitle(game, ctx);
-  if (game.screen === 'over') drawOver(game, ctx);
-  ctx.restore();
+  text(ctx, `SCORE  ${game.score}`, 640, 462, 26, ACCENT, 900, 'center');
+  text(ctx, game.mountainIndex + 1 >= MOUNTAINS.length ? 'Results next…' : 'Next mountain coming…', 640, 506, 15, MUTED, 600, 'center');
+}
+
+function drawOver(ctx, game) {
+  card(ctx, 340, 80, 600, 560);
+  text(ctx, 'SUMMIT REACHED!', 640, 150, 52, ACCENT, 900, 'center');
+  text(ctx, rankTitle(game.score), 640, 192, 22, INK, 700, 'center');
+  text(ctx, String(game.score), 640, 268, 84, ACCENT, 900, 'center');
+  text(ctx, `BEST  ${game.best}`, 640, 300, 16, MUTED, 700);
+  const totalStars = game.stars.reduce((a, b) => a + b, 0);
+  stars(ctx, 640 - 40, 348, Math.min(3, totalStars), 30);
+  text(ctx, `${totalStars} of ${MOUNTAINS.length * 3} stars · ${game.wordsClimbed} words climbed`, 640, 386, 16, INK, 700, 'center');
+  MOUNTAINS.forEach((m, i) => {
+    const y = 424 + i * 32;
+    text(ctx, `${i + 1}. ${m.name}`, 400, y, 16, INK, 700);
+    text(ctx, `${m.start} → ${m.goal}`, 700, y, 16, MUTED, 700);
+    stars(ctx, 860, y, game.stars[i] ?? 0, 18);
+  });
+  game.buttons = {
+    again: button(ctx, 490, 580, 300, 52, 'PLAY AGAIN', 'Enter', true),
+  };
+}
+
+/** Draw one frame of `game` onto `ctx`. */
+export function draw(ctx, game) {
+  ctx.clearRect(0, 0, VIEW_W, VIEW_H);
+  drawBackdrop(ctx, game);
+  if (game.screen === 'title') {
+    // No ladder behind the title card: the card already shows the example
+    // ladder, and the real planks would only be sliced by the card's edges.
+    drawTitle(ctx, game);
+    return;
+  }
+  drawLadder(ctx, game);
+  // The side panels only belong to live play. On the summit and results
+  // screens the modal card is the whole screen; drawing the panels behind
+  // it would only slice their text at the card's edges.
+  if (game.screen === 'play') {
+    drawLeftPanel(ctx, game);
+    drawRightPanel(ctx, game);
+  }
+  if (game.screen === 'summit') drawSummit(ctx, game);
+  if (game.screen === 'over') drawOver(ctx, game);
 }
