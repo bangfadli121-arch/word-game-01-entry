@@ -1,75 +1,53 @@
-// The screenshot scenes behind ?shot=title|play|combo|over&seed=1. Each one
-// plays the real rules forward from a fresh board for a fixed number of
-// steps, steered by a simple autopilot (find the longest word on the board,
-// spell it, repeat), so every frame is what a short game really looks like
-// and the same seed always gives the same frame. The autopilot thinks at a
-// human pace — one word every few seconds — so the rain builds the tower
-// between words instead of the board standing empty.
+// WORDCLIMB — the screenshot scenes behind ?shot=title|play|combo|over.
+// Each scene plays the real rules forward — typing and locking rungs the
+// way a player does — then freezes, so the same scene always gives the
+// same frame. No scene writes a state a player could not reach.
 
-import { findWord } from './board.js';
+import { MOUNTAINS } from './mountains.js';
 
-const STEP = 1 / 30;
-/** Seconds the autopilot waits between words, like a player scanning. */
-const THINK_SECONDS = 4.5;
-
-/** Advance the simulation `seconds` forward, spelling a word when one is open. */
-function simulate(game, seconds, thinkSeconds = THINK_SECONDS) {
-  const steps = Math.round(seconds / STEP);
-  let think = 0.5;
-  for (let index = 0; index < steps; index += 1) {
-    if (game.screen !== 'play') break;
-    think -= STEP;
-    if (think <= 0 && game.board.selection.length === 0) {
-      // Short words only: a casual player takes the first word they spot,
-      // and short words never blast, so the tower keeps growing.
-      const found = findWord(game.board.grid, 4);
-      if (found) game.playWord(found.path);
-      think = thinkSeconds;
-    }
-    game.step(STEP);
-  }
+/** Type a whole word and lock it, exactly as a player would. */
+function lockWord(game, word) {
+  game.typeWord(word);
+  game.lockRung();
 }
 
 /**
  * Set `game` to the named scene and freeze it there for the screenshot.
- * Returns nothing; the caller sets window.__shotReady after one frame.
+ * Returns nothing; the caller draws one frame after this.
  */
 export function stageShot(name, game) {
-  game.resetWithSeed(game.seed);
+  // Shots must not depend on the viewer's saved best score.
   game.best = 0;
-  if (name !== 'play' && name !== 'combo' && name !== 'over') {
-    // Title: a few seconds of rain, then the how-to-play card on top.
-    // The simulated points are cleared so the title shows a fresh round.
-    game.screen = 'play';
-    simulate(game, 5);
-    game.score = 0;
-    game.wordsFound = [];
-    game.comboStreak = 0;
-    game.screen = 'title';
+  game.startGame();
+  if (name === 'play') {
+    // Mid-climb on the first mountain: one rung locked, the next half
+    // typed, the clock halfway down, the feedback line fresh.
+    game.advance(43);
+    lockWord(game, 'MAY');
+    game.typeWord('BA');
     return;
   }
-  game.screen = 'play';
-  if (name === 'play') {
-    // A casual pace (a word every 7s, inside the 8s combo window) so the
-    // tower stands several rows tall and the combo stays alive.
-    simulate(game, 50, 7);
-    // Leave a valid word selected, so the shot shows the live feedback.
-    let found = findWord(game.board.grid);
-    if (!found) {
-      for (let i = 0; i < 4; i += 1) game.board.drop();
-      found = findWord(game.board.grid);
-    }
-    if (found) game.forceSelect(found.path);
-  } else if (name === 'combo') {
-    simulate(game, 60, 7);
-    // One more short word right before the freeze, so its +points popup and
-    // the combo meter are fresh and visible in the frame.
-    const found = findWord(game.board.grid, 4);
-    if (found) game.playWord(found.path);
-  } else {
-    // Results: a fast pace, so the round ends on the clock with a big score.
-    simulate(game, 175, 4.5);
-    game.timeLeft = 0.4;
-    game.step(0.5);
+  if (name === 'combo') {
+    // A chain on the third mountain: two quick locks, the +15 CHAIN popup
+    // and the combo line live, a third rung half typed.
+    game.startMountain(2);
+    game.advance(40);
+    lockWord(game, 'SAVE');
+    game.advance(3);
+    lockWord(game, 'SAME');
+    game.typeWord('SO');
+    return;
   }
+  if (name === 'over') {
+    // A finished game: every mountain climbed at par along its hint path,
+    // so the results screen shows a big score and full stars.
+    for (let i = 0; i < MOUNTAINS.length; i++) {
+      const path = MOUNTAINS[i].hintPath;
+      for (let j = 1; j < path.length; j++) lockWord(game, path[j]);
+      game.advance(2.2);
+    }
+    return;
+  }
+  // Title (and anything unknown): a fresh game under the how-to-play card.
+  game.screen = 'title';
 }
