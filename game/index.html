@@ -3,51 +3,21 @@
 <head>
 <meta charset="utf-8">
 <link rel="icon" href="data:,">
-<title>Spellfall — letters rain, spell fast</title>
+<title>Wordclimb — climb a mountain one letter at a time</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0e1023; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #171233; }
   #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
   /* Read aloud, never shown: the status line screen readers announce. */
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Spellfall: letters rain into a tower; drag across touching letters to spell words before a column fills"></canvas>
+<canvas id="game" aria-label="Wordclimb: change one letter at a time to climb from the start word to the goal word at the summit"></canvas>
 <p id="status" role="status" aria-live="polite"></p>
 <script type="module">
-import { Game } from './src/main.js';
-import { attachInput } from './src/input.js';
-import { stageShot } from './src/shots.js';
+import { boot } from './src/main.js';
 
-const canvas = document.getElementById('game');
-const game = new Game(canvas);
-attachInput(canvas, game);
-window.__spellfall = game;
-
-const params = new URLSearchParams(location.search);
-const shot = params.get('shot');
-const seed = Number(params.get('seed') || '1');
-if (shot) {
-  // A screenshot scene: play the real rules forward from a fixed seed,
-  // then freeze the frame so the same seed always gives the same shot.
-  game.shotMode = true;
-  game.seed = seed;
-  stageShot(shot, game);
-  game.frozen = true;
-  game.frame();
-  window.__shotReady = true;
-} else {
-  let last = performance.now();
-  const loop = (now) => {
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-    game.step(dt);
-    game.frame();
-    requestAnimationFrame(loop);
-  };
-  requestAnimationFrame(loop);
-  window.__shotReady = true;
-}
+boot(document.getElementById('game'));
 </script>
 </body>
 </html>
