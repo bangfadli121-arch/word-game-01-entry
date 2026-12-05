@@ -1,14 +1,14 @@
-// Wordclimb, a best-word-game-01 entry (Node 22, standard library only):
-// the game is this directory's game/ folder, plain static files a desktop
-// browser loads offline (game/index.html and its ES modules, no library and
-// no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes
-// /output/dossier.json, the summary the judge reads, with the vendored
-// make.fun library.
+// SPELLCRAFT: Tactical Word Deck — hand-in program for the make.fun
+// "Build a Word Game People Want to Play" bounty (Node 22, stdlib only).
+// The game itself is the plain static site in game/ (index.html plus its
+// CSS and ES modules, no libraries, no network requests). This program
+// hands it in: it copies game/ and screenshots/ beside this file to
+// /output and writes /output/dossier.json, the summary the judge reads,
+// with the vendored make.fun library.
 //
-// Serve it locally with `node serve.ts`, then open http://localhost:8080.
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// Play it locally with `node serve.ts`, then open http://localhost:8080.
+// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for
+// /output:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
