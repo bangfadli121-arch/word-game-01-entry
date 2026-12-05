@@ -1,23 +1,144 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <link rel="icon" href="data:,">
-<title>Wordclimb — climb a mountain one letter at a time</title>
-<style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #171233; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  /* Read aloud, never shown: the status line screen readers announce. */
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-</style>
+<title>SPELLCRAFT — Tactical Word Deck</title>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<canvas id="game" aria-label="Wordclimb: change one letter at a time to climb from the start word to the goal word at the summit"></canvas>
-<p id="status" role="status" aria-live="polite"></p>
-<script type="module">
-import { boot } from './src/main.js';
+<canvas id="fx" aria-hidden="true"></canvas>
 
-boot(document.getElementById('game'));
-</script>
+<div id="app">
+  <header id="hud">
+    <div class="hud-block hud-score-block">
+      <span class="hud-label">SCORE</span>
+      <span class="hud-num" id="hud-score">0</span>
+      <span class="hud-target-line">TARGET <b id="hud-target">120</b></span>
+      <div class="target-bar"><div id="hud-target-fill"></div></div>
+    </div>
+    <div class="hud-block">
+      <span class="hud-label">ROUND</span>
+      <span class="hud-num" id="hud-round">1</span>
+    </div>
+    <div class="hud-block">
+      <span class="hud-label">TIME</span>
+      <span class="hud-num" id="hud-time">1:30</span>
+    </div>
+    <div class="hud-block">
+      <span class="hud-label">STREAK</span>
+      <span class="hud-num hud-streak" id="hud-streak">STREAK 0</span>
+    </div>
+    <div class="hud-block">
+      <span class="hud-label">COINS</span>
+      <span class="hud-num hud-coins" id="hud-coins">0</span>
+    </div>
+    <button id="btn-mute" class="hud-btn">SOUND ON</button>
+  </header>
+
+  <main id="table">
+    <section id="play-col">
+      <div id="tray-wrap">
+        <div id="tray-label">YOUR WORD — tap a tile in the tray to take it back</div>
+        <div id="tray"></div>
+        <div id="word-info">Type letters (A-Z) or tap tiles to forge a word</div>
+      </div>
+
+      <div id="rack" aria-label="Letter rack"></div>
+
+      <div id="actions">
+        <button id="btn-shuffle" class="action-btn">SHUFFLE</button>
+        <button id="btn-clear" class="action-btn">CLEAR</button>
+        <button id="btn-cast" class="action-btn cast-btn">CAST</button>
+      </div>
+      <div id="message" class="msg info">Forge your first word — 3+ letters, then CAST.</div>
+      <div id="run-stats">
+        <div class="run-stat"><span class="rs-label">BEST WORD</span><span class="rs-val" id="rs-best">—</span></div>
+        <div class="run-stat"><span class="rs-label">WORDS FORGED</span><span class="rs-val" id="rs-words">0</span></div>
+        <div class="run-stat"><span class="rs-label">ACCURACY</span><span class="rs-val" id="rs-acc">—</span></div>
+        <div class="run-stat"><span class="rs-label">ROUND</span><span class="rs-val" id="rs-round">1 / 8</span></div>
+      </div>
+    </section>
+
+    <aside id="side-col">
+      <div class="panel" id="log-panel">
+        <h2>SPELL LOG</h2>
+        <ol id="log"></ol>
+      </div>
+      <div class="panel" id="relic-panel">
+        <h2>RELICS HELD</h2>
+        <div id="relics-owned"></div>
+      </div>
+      <div class="panel" id="legend-panel">
+        <h2>HOW TO PLAY <button id="btn-howto" class="mini-btn">?</button></h2>
+        <div class="legend-body">
+          <p><b>Goal:</b> beat the round target score before the clock runs out. Each round the target grows.</p>
+          <ul class="legend-tiles">
+            <li><span class="mini-tile kind-normal">A<small>1</small></span> Obsidian tile — letter points</li>
+            <li><span class="mini-tile kind-flame">F<small>4</small></span> <b>Flame Tile</b> — doubles the whole word score (x2)</li>
+            <li><span class="mini-tile kind-gold">G<small>2</small></span> <b>Gold Tile</b> — +5 pts and +10 coins</li>
+            <li><span class="mini-tile kind-prism">★<small>1</small></span> <b>Prism Wildcard</b> — becomes any letter you type</li>
+          </ul>
+          <p><b>Combos:</b> 5–6 letters x2 · 7 letters x3 · 8 letters x5 · streak of 3+ words: ON FIRE x2.</p>
+          <p><b>Relics:</b> clear a round, then draft 1 of 3 illustrated relic cards — they stay all run.</p>
+          <p><b>Coins:</b> every 10 coins cash in for +15 points at round clear.</p>
+          <p><b>Controls:</b> type A–Z · Backspace undo · Enter CAST · tap or drag tiles · SHUFFLE / CLEAR / CAST buttons.</p>
+          <p class="dict-note">Built-in spellbook: <b id="dict-size">—</b> common English words, checked instantly, no loading.</p>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <footer id="foot">SPELLCRAFT: Tactical Word Deck — forge words, ignite combos, draft relics. An original word game.</footer>
+</div>
+
+<div id="score-pop" aria-hidden="true"></div>
+
+<!-- TITLE SCREEN -->
+<div id="title-screen" class="overlay">
+  <div class="title-card">
+    <div class="title-kicker">A TACTICAL WORD DECK</div>
+    <h1 class="title-name">SPELLCRAFT</h1>
+    <p class="title-tag">Forge words from a rack of energy tiles. Ignite combos. Draft relics. Beat the clock.</p>
+    <div class="title-tiles" aria-hidden="true">
+      <span class="rack-tile kind-normal demo"><span class="tile-face">S</span><span class="tile-val">1</span><span class="tile-sheen"></span></span>
+      <span class="rack-tile kind-flame demo"><span class="tile-face">P</span><span class="tile-val">3</span><span class="tile-tag">FLAME x2</span><span class="tile-sheen"></span></span>
+      <span class="rack-tile kind-normal demo"><span class="tile-face">E</span><span class="tile-val">1</span><span class="tile-sheen"></span></span>
+      <span class="rack-tile kind-gold demo"><span class="tile-face">L</span><span class="tile-val">1</span><span class="tile-tag">GOLD +10c</span><span class="tile-sheen"></span></span>
+      <span class="rack-tile kind-normal demo"><span class="tile-face">L</span><span class="tile-val">1</span><span class="tile-sheen"></span></span>
+      <span class="rack-tile kind-prism demo"><span class="tile-face">★</span><span class="tile-val">1</span><span class="tile-tag">PRISM</span><span class="tile-sheen"></span></span>
+    </div>
+    <div class="title-howto">
+      <div class="howto-col"><b>1 · FORGE</b><span>Type A–Z or tap tiles to build a 3–8 letter word in the tray.</span></div>
+      <div class="howto-col"><b>2 · CAST</b><span>Press CAST (or Enter). Valid words score letter points × length combo × Flame x2.</span></div>
+      <div class="howto-col"><b>3 · COMBO</b><span>5–6 letters x2 · 7 letters x3 · 8 letters x5 · 3-word streak: ON FIRE x2.</span></div>
+      <div class="howto-col"><b>4 · DRAFT</b><span>Beat the round target, then draft 1 of 3 illustrated relics. Survive all 8 rounds.</span></div>
+    </div>
+    <button id="btn-start" class="big-btn">START FORGING</button>
+    <p class="title-foot">9 tiles a rack · Flame x2 · Gold coins · Prism Wildcard · 90 seconds a round · 8 rounds</p>
+  </div>
+</div>
+
+<!-- RELIC DRAFT SCREEN -->
+<div id="relic-screen" class="overlay hidden">
+  <div class="relic-wrap">
+    <h2 id="relic-title">ROUND CLEARED — CHOOSE A RELIC</h2>
+    <p id="relic-sub"></p>
+    <div id="relic-cards"></div>
+  </div>
+</div>
+
+<!-- GAME OVER SCREEN -->
+<div id="over-screen" class="overlay hidden">
+  <div class="over-card">
+    <h2 id="over-title">THE FORGE COOLS</h2>
+    <div id="over-stats"></div>
+    <button id="btn-again" class="big-btn">FORGE AGAIN</button>
+  </div>
+</div>
+
+<script src="data/words.js"></script>
+<script type="module" src="src/main.js"></script>
 </body>
 </html>
